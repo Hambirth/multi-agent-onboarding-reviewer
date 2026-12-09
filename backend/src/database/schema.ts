@@ -1,9 +1,47 @@
 import type { DatabaseSync } from 'node:sqlite';
 
+const workflowColumns = `
+  id TEXT PRIMARY KEY NOT NULL,
+  case_id TEXT NOT NULL REFERENCES onboarding_cases(id),
+  state TEXT NOT NULL CHECK (state IN ('PENDING', 'RUNNING', 'ANALYSIS_COMPLETE', 'AWAITING_HUMAN_REVIEW', 'COMPLETED', 'FAILED')),
+  autonomy_mode TEXT NOT NULL CHECK (autonomy_mode IN ('HUMAN_APPROVAL_REQUIRED', 'EXCEPTION_ONLY')),
+  recommendation TEXT CHECK (recommendation IN ('APPROVE', 'REJECT', 'MANUAL_REVIEW')),
+  created_at TEXT NOT NULL,
+  started_at TEXT,
+  finished_at TEXT
+`;
+
 export function initializeDatabase(database: DatabaseSync): void {
-  database.exec('BEGIN IMMEDIATE');
+  // Rebuilding the workflow table must preserve the existing child tables.
+  database.exec('PRAGMA foreign_keys = OFF');
   try {
+    database.exec('BEGIN IMMEDIATE');
+    try {
+      initializeTables(database);
+      database.exec('COMMIT');
+    } catch (error) {
+      database.exec('ROLLBACK');
+      throw error;
+    }
+  } finally {
+    database.exec('PRAGMA foreign_keys = ON');
+  }
+}
+
+function initializeTables(database: DatabaseSync): void {
+  const existing = database.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'workflow_runs'").get();
+  const needsMigration = typeof existing?.sql === 'string' && !existing.sql.includes("'ANALYSIS_COMPLETE'");
+  if (needsMigration) {
     database.exec(`
+      CREATE TABLE workflow_runs_migration (${workflowColumns}) STRICT;
+      INSERT INTO workflow_runs_migration (id, case_id, state, autonomy_mode, recommendation, created_at, started_at, finished_at)
+        SELECT id, case_id, state, autonomy_mode, recommendation, created_at, started_at, finished_at FROM workflow_runs;
+      DROP TABLE workflow_runs;
+      ALTER TABLE workflow_runs_migration RENAME TO workflow_runs;
+    `);
+  }
+
+  database.exec(`
       CREATE TABLE IF NOT EXISTS onboarding_cases (
         id TEXT PRIMARY KEY NOT NULL,
         details_json TEXT NOT NULL CHECK (json_valid(details_json)),
@@ -11,16 +49,7 @@ export function initializeDatabase(database: DatabaseSync): void {
         updated_at TEXT NOT NULL
       ) STRICT;
 
-      CREATE TABLE IF NOT EXISTS workflow_runs (
-        id TEXT PRIMARY KEY NOT NULL,
-        case_id TEXT NOT NULL REFERENCES onboarding_cases(id),
-        state TEXT NOT NULL CHECK (state IN ('PENDING', 'RUNNING', 'AWAITING_HUMAN_REVIEW', 'COMPLETED', 'FAILED')),
-        autonomy_mode TEXT NOT NULL CHECK (autonomy_mode IN ('HUMAN_APPROVAL_REQUIRED', 'EXCEPTION_ONLY')),
-        recommendation TEXT CHECK (recommendation IN ('APPROVE', 'REJECT', 'MANUAL_REVIEW')),
-        created_at TEXT NOT NULL,
-        started_at TEXT,
-        finished_at TEXT
-      ) STRICT;
+      CREATE TABLE IF NOT EXISTS workflow_runs (${workflowColumns}) STRICT;
 
       CREATE TABLE IF NOT EXISTS agent_results (
         id TEXT PRIMARY KEY NOT NULL,
@@ -60,10 +89,8 @@ export function initializeDatabase(database: DatabaseSync): void {
       CREATE INDEX IF NOT EXISTS audit_logs_case_id_idx ON audit_logs(case_id);
       CREATE INDEX IF NOT EXISTS audit_logs_run_case_idx ON audit_logs(workflow_run_id, case_id);
       CREATE INDEX IF NOT EXISTS human_reviews_workflow_run_id_idx ON human_reviews(workflow_run_id);
-    `);
-    database.exec('COMMIT');
-  } catch (error) {
-    database.exec('ROLLBACK');
-    throw error;
+  `);
+  if (needsMigration && database.prepare('PRAGMA foreign_key_check').get()) {
+    throw new Error('Workflow migration failed the foreign key check.');
   }
 }

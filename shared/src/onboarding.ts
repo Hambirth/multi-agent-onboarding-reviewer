@@ -57,7 +57,7 @@ export const recommendationSchema = z.enum(['APPROVE', 'REJECT', 'MANUAL_REVIEW'
 export const autonomyModeSchema = z.enum(['HUMAN_APPROVAL_REQUIRED', 'EXCEPTION_ONLY']);
 export const agentStatusSchema = z.enum(['SUCCEEDED', 'FAILED', 'SKIPPED']);
 export const workflowStateSchema = z.enum([
-  'PENDING', 'RUNNING', 'AWAITING_HUMAN_REVIEW', 'COMPLETED', 'FAILED',
+  'PENDING', 'RUNNING', 'ANALYSIS_COMPLETE', 'AWAITING_HUMAN_REVIEW', 'COMPLETED', 'FAILED',
 ]);
 
 const evidenceSchema = z.strictObject({ source: text, reference: text, detail: text });
@@ -92,15 +92,33 @@ export const agentResultSchema = z.strictObject({
   }
 });
 
-export const executionTraceSchema = z.strictObject({
+export const workflowSummarySchema = z.strictObject({
   workflowRunId: z.uuid(),
   caseId,
   state: workflowStateSchema,
   autonomyMode: autonomyModeSchema,
-  startedAt: timestamp,
+  createdAt: timestamp,
+  startedAt: timestamp.nullable(),
   finishedAt: timestamp.nullable(),
-  results: z.array(agentResultSchema),
   recommendation: recommendationSchema.nullable(),
+});
+
+export const workflowEventSchema = z.strictObject({
+  workflowRunId: z.uuid(),
+  agentName: text.nullable(),
+  event: z.enum(['STATE_CHANGED', 'ATTEMPT_STARTED', 'ATTEMPT_FINISHED', 'RETRY_SCHEDULED', 'RESULT_SAVED', 'RECOMMENDATION_GUARDED']),
+  attempt: z.number().int().min(1).max(3).nullable(),
+  status: z.union([workflowStateSchema, agentStatusSchema, z.literal('RETRYING')]),
+  timestamp,
+  durationMs: z.number().int().nonnegative().nullable(),
+  resultId: z.uuid().nullable(),
+  findingIndexes: z.array(z.number().int().nonnegative()),
+  reason: text.nullable(),
+});
+
+export const executionTraceSchema = workflowSummarySchema.extend({
+  results: z.array(agentResultSchema.safeExtend({ resultId: text })),
+  events: z.array(workflowEventSchema),
 });
 
 export type OnboardingCaseInput = z.infer<typeof onboardingCaseInputSchema>;
@@ -114,3 +132,5 @@ export type Recommendation = z.infer<typeof recommendationSchema>;
 export type WorkflowState = z.infer<typeof workflowStateSchema>;
 export type AutonomyMode = z.infer<typeof autonomyModeSchema>;
 export type ExecutionTrace = z.infer<typeof executionTraceSchema>;
+export type WorkflowSummary = z.infer<typeof workflowSummarySchema>;
+export type WorkflowEvent = z.infer<typeof workflowEventSchema>;
