@@ -1,0 +1,69 @@
+import type { DatabaseSync } from 'node:sqlite';
+
+export function initializeDatabase(database: DatabaseSync): void {
+  database.exec('BEGIN IMMEDIATE');
+  try {
+    database.exec(`
+      CREATE TABLE IF NOT EXISTS onboarding_cases (
+        id TEXT PRIMARY KEY NOT NULL,
+        details_json TEXT NOT NULL CHECK (json_valid(details_json)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS workflow_runs (
+        id TEXT PRIMARY KEY NOT NULL,
+        case_id TEXT NOT NULL REFERENCES onboarding_cases(id),
+        state TEXT NOT NULL CHECK (state IN ('PENDING', 'RUNNING', 'AWAITING_HUMAN_REVIEW', 'COMPLETED', 'FAILED')),
+        autonomy_mode TEXT NOT NULL CHECK (autonomy_mode IN ('HUMAN_APPROVAL_REQUIRED', 'EXCEPTION_ONLY')),
+        recommendation TEXT CHECK (recommendation IN ('APPROVE', 'REJECT', 'MANUAL_REVIEW')),
+        created_at TEXT NOT NULL,
+        started_at TEXT,
+        finished_at TEXT
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS agent_results (
+        id TEXT PRIMARY KEY NOT NULL,
+        workflow_run_id TEXT NOT NULL REFERENCES workflow_runs(id),
+        agent_name TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('SUCCEEDED', 'FAILED', 'SKIPPED')),
+        findings_json TEXT NOT NULL CHECK (json_valid(findings_json)),
+        evidence_json TEXT NOT NULL CHECK (json_valid(evidence_json)),
+        duration_ms INTEGER NOT NULL CHECK (duration_ms >= 0),
+        error_json TEXT CHECK (json_valid(error_json)),
+        created_at TEXT NOT NULL,
+        CHECK ((status = 'FAILED') = (error_json IS NOT NULL))
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS audit_logs (
+        id TEXT PRIMARY KEY NOT NULL,
+        case_id TEXT NOT NULL REFERENCES onboarding_cases(id),
+        workflow_run_id TEXT,
+        event_type TEXT NOT NULL,
+        details_json TEXT NOT NULL CHECK (json_valid(details_json)),
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (workflow_run_id, case_id) REFERENCES workflow_runs(id, case_id)
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS human_reviews (
+        id TEXT PRIMARY KEY NOT NULL,
+        workflow_run_id TEXT NOT NULL REFERENCES workflow_runs(id),
+        reviewer_reference TEXT NOT NULL,
+        recommendation TEXT NOT NULL CHECK (recommendation IN ('APPROVE', 'REJECT', 'MANUAL_REVIEW')),
+        notes TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE UNIQUE INDEX IF NOT EXISTS workflow_runs_id_case_id_idx ON workflow_runs(id, case_id);
+      CREATE INDEX IF NOT EXISTS workflow_runs_case_id_idx ON workflow_runs(case_id);
+      CREATE INDEX IF NOT EXISTS agent_results_workflow_run_id_idx ON agent_results(workflow_run_id);
+      CREATE INDEX IF NOT EXISTS audit_logs_case_id_idx ON audit_logs(case_id);
+      CREATE INDEX IF NOT EXISTS audit_logs_run_case_idx ON audit_logs(workflow_run_id, case_id);
+      CREATE INDEX IF NOT EXISTS human_reviews_workflow_run_id_idx ON human_reviews(workflow_run_id);
+    `);
+    database.exec('COMMIT');
+  } catch (error) {
+    database.exec('ROLLBACK');
+    throw error;
+  }
+}

@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "node --env-file-if-exists=../.env --watch --import tsx src/server.ts",
     "build": "tsc",
-    "start": "node --env-file-if-exists=../.env dist/server.js"
+    "start": "node --env-file-if-exists=../.env dist/server.js",
+    "db:seed": "node --env-file-if-exists=../.env --import tsx src/database/seed-cli.ts"
   },
   "dependencies": {
     "@onboarding/shared": "0.1.0",

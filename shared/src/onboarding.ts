@@ -1,0 +1,109 @@
+import { z } from 'zod';
+
+const text = z.string().trim().min(1);
+const date = z.iso.date();
+const timestamp = z.iso.datetime();
+const caseId = z.uuid();
+
+export const onboardingCaseInputSchema = z.strictObject({
+  customer: z.strictObject({
+    fullName: text,
+    email: z.email(),
+  }),
+  identity: z.strictObject({
+    fullName: text,
+    dateOfBirth: date,
+    documentNumber: text,
+    issuingCountry: z.string().regex(/^[A-Z]{2}$/),
+  }),
+  address: z.strictObject({
+    line1: text,
+    city: text,
+    postalCode: text,
+    country: z.string().regex(/^[A-Z]{2}$/),
+  }),
+  occupation: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('EMPLOYMENT'), employer: text, jobTitle: text }),
+    z.strictObject({ kind: z.literal('COMPANY'), companyName: text, registrationNumber: text }),
+    z.strictObject({ kind: z.literal('OTHER'), description: text }),
+  ]),
+  documents: z.array(z.strictObject({
+    kind: z.enum(['IDENTITY', 'PROOF_OF_ADDRESS', 'SOURCE_OF_FUNDS', 'COMPANY_REGISTRATION']),
+    reference: text,
+    expiresOn: date.nullable(),
+  })),
+  sourceOfFunds: z.strictObject({ category: text, description: text }),
+  syntheticScreening: z.strictObject({
+    pep: z.enum(['NO_INDICATOR', 'INDICATOR']),
+    sanctions: z.enum(['NO_MATCH', 'POTENTIAL_MATCH']),
+  }),
+});
+
+export const onboardingCaseSchema = onboardingCaseInputSchema.extend({
+  id: caseId,
+  createdAt: timestamp,
+  updatedAt: timestamp,
+});
+
+export const riskLevelSchema = z.enum(['LOW', 'MEDIUM', 'HIGH']);
+export const recommendationSchema = z.enum(['APPROVE', 'REJECT', 'MANUAL_REVIEW']);
+export const autonomyModeSchema = z.enum(['HUMAN_APPROVAL_REQUIRED', 'EXCEPTION_ONLY']);
+export const agentStatusSchema = z.enum(['SUCCEEDED', 'FAILED', 'SKIPPED']);
+export const workflowStateSchema = z.enum([
+  'PENDING', 'RUNNING', 'AWAITING_HUMAN_REVIEW', 'COMPLETED', 'FAILED',
+]);
+
+const evidenceSchema = z.strictObject({ source: text, reference: text, detail: text });
+
+export const agentFindingSchema = z.strictObject({
+  code: text,
+  summary: text,
+  riskLevel: riskLevelSchema,
+  evidence: z.array(evidenceSchema),
+});
+
+export const agentInputSchema = z.strictObject({
+  workflowRunId: z.uuid(),
+  onboardingCase: onboardingCaseSchema,
+  autonomyMode: autonomyModeSchema,
+});
+
+export const agentResultSchema = z.strictObject({
+  agentName: text,
+  status: agentStatusSchema,
+  findings: z.array(agentFindingSchema),
+  evidence: z.array(evidenceSchema),
+  durationMs: z.number().int().nonnegative(),
+  error: z.strictObject({ code: text, message: text }).optional(),
+}).superRefine((result, context) => {
+  if ((result.status === 'FAILED') !== (result.error !== undefined)) {
+    context.addIssue({
+      code: 'custom',
+      path: ['error'],
+      message: 'Error details are required for FAILED results and omitted for other statuses.',
+    });
+  }
+});
+
+export const executionTraceSchema = z.strictObject({
+  workflowRunId: z.uuid(),
+  caseId,
+  state: workflowStateSchema,
+  autonomyMode: autonomyModeSchema,
+  startedAt: timestamp,
+  finishedAt: timestamp.nullable(),
+  results: z.array(agentResultSchema),
+  recommendation: recommendationSchema.nullable(),
+});
+
+export type OnboardingCaseInput = z.infer<typeof onboardingCaseInputSchema>;
+export type OnboardingCase = z.infer<typeof onboardingCaseSchema>;
+export type AgentInput = z.infer<typeof agentInputSchema>;
+export type AgentResult = z.infer<typeof agentResultSchema>;
+export type AgentFinding = z.infer<typeof agentFindingSchema>;
+export type AgentStatus = z.infer<typeof agentStatusSchema>;
+export type RiskLevel = z.infer<typeof riskLevelSchema>;
+export type Recommendation = z.infer<typeof recommendationSchema>;
+export type WorkflowState = z.infer<typeof workflowStateSchema>;
+export type AutonomyMode = z.infer<typeof autonomyModeSchema>;
+export type ExecutionTrace = z.infer<typeof executionTraceSchema>;
