@@ -4,6 +4,12 @@ const text = z.string().trim().min(1);
 const date = z.iso.date();
 const timestamp = z.iso.datetime();
 const caseId = z.uuid();
+const addressSchema = z.strictObject({
+  line1: text,
+  city: text,
+  postalCode: text,
+  country: z.string().regex(/^[A-Z]{2}$/),
+});
 
 export const onboardingCaseInputSchema = z.strictObject({
   customer: z.strictObject({
@@ -16,12 +22,7 @@ export const onboardingCaseInputSchema = z.strictObject({
     documentNumber: text,
     issuingCountry: z.string().regex(/^[A-Z]{2}$/),
   }),
-  address: z.strictObject({
-    line1: text,
-    city: text,
-    postalCode: text,
-    country: z.string().regex(/^[A-Z]{2}$/),
-  }),
+  address: addressSchema,
   occupation: z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('EMPLOYMENT'), employer: text, jobTitle: text }),
     z.strictObject({ kind: z.literal('COMPANY'), companyName: text, registrationNumber: text }),
@@ -31,8 +32,14 @@ export const onboardingCaseInputSchema = z.strictObject({
     kind: z.enum(['IDENTITY', 'PROOF_OF_ADDRESS', 'SOURCE_OF_FUNDS', 'COMPANY_REGISTRATION']),
     reference: text,
     expiresOn: date.nullable(),
+    claims: z.strictObject({
+      fullName: text.optional(),
+      dateOfBirth: date.optional(),
+      address: addressSchema.optional(),
+      sourceOfFundsCategory: text.optional(),
+    }).optional(),
   })),
-  sourceOfFunds: z.strictObject({ category: text, description: text }),
+  sourceOfFunds: z.strictObject({ category: text, description: text }).nullable().default(null),
   syntheticScreening: z.strictObject({
     pep: z.enum(['NO_INDICATOR', 'INDICATOR']),
     sanctions: z.enum(['NO_MATCH', 'POTENTIAL_MATCH']),
