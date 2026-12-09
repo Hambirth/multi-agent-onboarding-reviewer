@@ -1,9 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
 import express, { Router } from 'express';
 import { z } from 'zod';
-import { humanReviewRequestSchema } from '@onboarding/shared';
+import { humanReviewRequestSchema, startReviewRequestSchema } from '@onboarding/shared';
 import { HumanReviewConflictError, WorkflowNotFoundError, WorkflowRepository } from '../database/workflows.js';
-import { CaseNotFoundError, createSupervisor, startReviewSchema } from '../orchestrator/supervisor.js';
+import { CaseNotFoundError, createSupervisor } from '../orchestrator/supervisor.js';
 
 export function workflowRoutes(database: DatabaseSync): Router {
   const router = Router();
@@ -11,7 +11,7 @@ export function workflowRoutes(database: DatabaseSync): Router {
   const supervisor = createSupervisor(database);
 
   router.post('/cases/:id/review', express.json(), async (request, response) => {
-    const parsed = startReviewSchema.safeParse(request.body === undefined ? {} : request.body);
+    const parsed = startReviewRequestSchema.safeParse(request.body === undefined ? {} : request.body);
     const caseId = z.uuid().safeParse(request.params.id);
     if (!parsed.success || !caseId.success) {
       response.status(400).json({ error: 'Invalid review request' });

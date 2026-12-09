@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { agentInputSchema, autonomyModeSchema } from '@onboarding/shared';
-import type { AgentInput, WorkflowSummary } from '@onboarding/shared';
+import { agentInputSchema, startReviewRequestSchema } from '@onboarding/shared';
+import type { AgentInput, StartReviewRequest, WorkflowSummary } from '@onboarding/shared';
 import {
   reviewerIds, recommendationResultSchema, reviewResultSchema,
 } from '../agents/agent.js';
@@ -14,13 +14,8 @@ import type { RecommendationInput } from '../agents/recommendation.js';
 import { findCase } from '../database/cases.js';
 import { WorkflowRepository } from '../database/workflows.js';
 import { evaluateAutonomyPolicy, hasCompleteRecommendation } from '../policies/autonomy.js';
-import { executeWithRetry, simulationSchema } from './attempts.js';
+import { executeWithRetry } from './attempts.js';
 import type { WorkflowAgent } from './attempts.js';
-
-export const startReviewSchema = z.strictObject({
-  autonomyMode: autonomyModeSchema.default('HUMAN_APPROVAL_REQUIRED'),
-  simulation: simulationSchema.optional(),
-});
 
 interface SupervisorOptions {
   reviewers?: Partial<Record<ReviewerId, WorkflowAgent<AgentInput>>>;
@@ -46,8 +41,8 @@ export function createSupervisor(database: DatabaseSync, options: SupervisorOpti
   };
 
   return {
-    async run(caseId: string, request: z.input<typeof startReviewSchema> = {}): Promise<WorkflowSummary> {
-      const { autonomyMode, simulation } = startReviewSchema.parse(request);
+    async run(caseId: string, request: StartReviewRequest = {}): Promise<WorkflowSummary> {
+      const { autonomyMode, simulation } = startReviewRequestSchema.parse(request);
       const onboardingCase = findCase(database, caseId);
       if (!onboardingCase) throw new CaseNotFoundError('Onboarding case not found.');
 

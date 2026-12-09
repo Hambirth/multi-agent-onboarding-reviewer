@@ -1,17 +1,10 @@
 import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
-import { z } from 'zod';
-import type { AgentResult, WorkflowSummary } from '@onboarding/shared';
+import type { z } from 'zod';
+import type { AgentResult, ReviewSimulation, WorkflowSummary } from '@onboarding/shared';
 import type { WorkflowRepository } from '../database/workflows.js';
-import { reviewerIds } from '../agents/agent.js';
 
 const maxAttempts = 3;
-export const simulationSchema = z.strictObject({
-  agentId: z.enum([...reviewerIds, 'recommendation']),
-  mode: z.enum(['FAILURE', 'TRANSIENT_FAILURE', 'MALFORMED_OUTPUT', 'TIMEOUT']),
-  attempts: z.number().int().min(1).max(maxAttempts).default(maxAttempts),
-});
-export type Simulation = z.infer<typeof simulationSchema>;
 
 export interface WorkflowAgent<Input> {
   readonly name: string;
@@ -21,7 +14,7 @@ export interface WorkflowAgent<Input> {
 interface AttemptOptions<Output extends AgentResult> {
   schema: z.ZodType<Output>;
   valid: (result: Output) => boolean;
-  simulation?: Simulation;
+  simulation?: ReviewSimulation;
   timeoutMs: number;
   backoffMs: number;
 }

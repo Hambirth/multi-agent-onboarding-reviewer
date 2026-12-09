@@ -55,6 +55,15 @@ export const onboardingCaseSchema = onboardingCaseInputSchema.extend({
 export const riskLevelSchema = z.enum(['LOW', 'MEDIUM', 'HIGH']);
 export const recommendationSchema = z.enum(['APPROVE', 'REJECT', 'MANUAL_REVIEW']);
 export const autonomyModeSchema = z.enum(['HUMAN_APPROVAL_REQUIRED', 'EXCEPTION_ONLY']);
+export const reviewSimulationSchema = z.strictObject({
+  agentId: z.enum(['documents', 'identity', 'risk', 'recommendation']),
+  mode: z.enum(['FAILURE', 'TRANSIENT_FAILURE', 'MALFORMED_OUTPUT', 'TIMEOUT']),
+  attempts: z.number().int().min(1).max(3).default(3),
+});
+export const startReviewRequestSchema = z.strictObject({
+  autonomyMode: autonomyModeSchema.default('HUMAN_APPROVAL_REQUIRED'),
+  simulation: reviewSimulationSchema.optional(),
+});
 export const agentStatusSchema = z.enum(['SUCCEEDED', 'FAILED', 'SKIPPED']);
 export const workflowStateSchema = z.enum([
   'PENDING', 'RUNNING', 'ANALYSIS_COMPLETE', 'AWAITING_HUMAN_REVIEW', 'ADDITIONAL_INFORMATION_REQUIRED', 'COMPLETED', 'FAILED',
@@ -160,6 +169,8 @@ export type RiskLevel = z.infer<typeof riskLevelSchema>;
 export type Recommendation = z.infer<typeof recommendationSchema>;
 export type WorkflowState = z.infer<typeof workflowStateSchema>;
 export type AutonomyMode = z.infer<typeof autonomyModeSchema>;
+export type ReviewSimulation = z.infer<typeof reviewSimulationSchema>;
+export type StartReviewRequest = z.input<typeof startReviewRequestSchema>;
 export type ExecutionTrace = z.infer<typeof executionTraceSchema>;
 export type WorkflowSummary = z.infer<typeof workflowSummarySchema>;
 export type WorkflowEvent = z.infer<typeof workflowEventSchema>;
