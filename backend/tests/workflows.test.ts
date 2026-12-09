@@ -1,10 +1,14 @@
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import type { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { setImmediate } from 'node:timers/promises';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { executionTraceSchema, workflowSummarySchema } from '@onboarding/shared';
 import { createApp } from '../src/app.js';
 import { createRecommendationAgent } from '../src/agents/recommendation.js';
+import type { RecommendationInput } from '../src/agents/recommendation.js';
+import { createIdentityConsistencyAgent } from '../src/agents/identity-consistency.js';
+import { createRiskIndicatorAgent } from '../src/agents/risk-indicator.js';
 import { WorkflowRepository } from '../src/database/workflows.js';
 import { openDatabase } from '../src/database/sqlite.js';
 import { seedDatabase } from '../src/database/seed.js';
@@ -46,6 +50,47 @@ describe('Workflow supervisor', () => {
     expect(audit).not.toMatch(/Avery|SYNTH-IDENTITY|example\.test/);
   });
 
+  it('hands the recommender the validated outputs only after the last required reviewer finishes', async () => {
+    const identity = createIdentityConsistencyAgent();
+    const recommendation = createRecommendationAgent();
+    let release = () => {};
+    let signalStarted = () => {};
+    const hold = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => { signalStarted = resolve; });
+    const recommend = vi.fn(async (input: RecommendationInput, signal: AbortSignal) => {
+      expect(signal.aborted).toBe(false);
+      expect(repository.trace(input.workflowRunId)?.results).toHaveLength(3);
+      return recommendation.execute(input);
+    });
+    const supervisor = createSupervisor(database, {
+      timeoutMs: 1000,
+      reviewers: { identity: { name: identity.name, async execute(input) {
+        signalStarted();
+        await hold;
+        return identity.execute(input);
+      } } },
+      recommender: { name: recommendation.name, execute: recommend },
+    });
+
+    const pending = supervisor.run(id(1), { autonomyMode: 'EXCEPTION_ONLY' });
+    let workflow: Awaited<typeof pending>;
+    try {
+      await started;
+      expect(recommend).not.toHaveBeenCalled();
+    } finally {
+      release();
+      workflow = await pending;
+    }
+    expect(workflow).toMatchObject({ state: 'COMPLETED', recommendation: 'APPROVE' });
+    expect(recommend).toHaveBeenCalledExactlyOnceWith({
+      caseId: id(1), workflowRunId: workflow.workflowRunId, reviews: [
+        expect.objectContaining({ agentId: 'documents', status: 'SUCCEEDED', findings: [expect.objectContaining({ code: 'DOCUMENTS_COMPLETE' })] }),
+        expect.objectContaining({ agentId: 'identity', status: 'SUCCEEDED', findings: [expect.objectContaining({ code: 'IDENTITY_CONSISTENT' })] }),
+        expect.objectContaining({ agentId: 'risk', status: 'SUCCEEDED', findings: [expect.objectContaining({ code: 'RISK_CHECKS_CLEAR' })] }),
+      ],
+    }, expect.any(AbortSignal));
+  });
+
   it('finalizes terminal agent failures safely and preserves the other results', async () => {
     const workflow = await createSupervisor(database, settings).run(id(1), {
       simulation: { agentId: 'risk', mode: 'FAILURE' },
@@ -75,6 +120,53 @@ describe('Workflow supervisor', () => {
     expect(trace.events.find(({ event, agentName }) => event === 'RESULT_SAVED' && agentName === 'Identity Consistency Agent')?.attempt).toBe(3);
   });
 
+  it('retries a transient error returned by the agent itself and persists only the successful result', async () => {
+    const risk = createRiskIndicatorAgent();
+    const execute = vi.fn<typeof risk.execute>()
+      .mockResolvedValueOnce({
+        agentId: 'risk', agentName: risk.name, caseId: null, workflowRunId: null, riskLevel: null,
+        status: 'FAILED', findings: [], evidence: [], durationMs: 1,
+        error: { code: 'TRANSIENT_FAILURE', message: 'Synthetic upstream failure.' },
+      }).mockImplementation((input) => risk.execute(input));
+    const workflow = await createSupervisor(database, {
+      ...settings, reviewers: { risk: { name: risk.name, execute } },
+    }).run(id(1), { autonomyMode: 'EXCEPTION_ONLY' });
+    expect(workflow).toMatchObject({ state: 'COMPLETED', recommendation: 'APPROVE' });
+    expect(execute).toHaveBeenCalledTimes(2);
+    const trace = executionTraceSchema.parse(repository.trace(workflow.workflowRunId));
+    expect(trace.events.filter(({ event, agentName }) => event === 'RETRY_SCHEDULED' && agentName === risk.name))
+      .toMatchObject([{ attempt: 1, reason: 'TRANSIENT_FAILURE' }]);
+    expect(trace.results.filter(({ agentName }) => agentName === risk.name)).toMatchObject([
+      { status: 'SUCCEEDED', findings: [{ code: 'RISK_CHECKS_CLEAR' }] },
+    ]);
+  });
+
+  it('aborts exhausted attempts and discards valid results arriving after their deadline', async () => {
+    const risk = createRiskIndicatorAgent();
+    const late: (() => Promise<void>)[] = [];
+    const signals: AbortSignal[] = [];
+    const supervisor = createSupervisor(database, {
+      ...settings,
+      reviewers: { risk: { name: risk.name, execute(input, signal) {
+        signals.push(signal);
+        return new Promise((resolve) => { late.push(async () => resolve(await risk.execute(input))); });
+      } } },
+    });
+    const workflow = await supervisor.run(id(1), { autonomyMode: 'EXCEPTION_ONLY' });
+    expect(workflow).toMatchObject({ state: 'AWAITING_HUMAN_REVIEW', recommendation: 'MANUAL_REVIEW' });
+    expect(signals).toHaveLength(3);
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+    const trace = executionTraceSchema.parse(repository.trace(workflow.workflowRunId));
+    expect(trace.results.filter(({ agentName }) => agentName === risk.name)).toMatchObject([
+      { status: 'FAILED', error: { code: 'TIMEOUT' } },
+    ]);
+    expect(trace.results.filter(({ status }) => status === 'SUCCEEDED').map(({ agentName }) => agentName).sort())
+      .toEqual(['Document Completeness Agent', 'Identity Consistency Agent']);
+    await Promise.all(late.map((resolve) => resolve()));
+    await setImmediate();
+    expect(repository.trace(workflow.workflowRunId)).toEqual(trace);
+  });
+
   it.each([
     ['TIMEOUT', 'TIMEOUT'],
     ['MALFORMED_OUTPUT', 'INVALID_OUTPUT'],
@@ -99,6 +191,10 @@ describe('Workflow supervisor', () => {
     expect(workflow.state).toBe('AWAITING_HUMAN_REVIEW');
     const trace = executionTraceSchema.parse(repository.trace(workflow.workflowRunId));
     expect(trace.results.find(({ status }) => status === 'FAILED')?.error?.code).toBe('AGENT_EXCEPTION');
+    expect(trace.events.filter(({ event, agentName }) => event === 'ATTEMPT_FINISHED' && agentName === 'Risk Indicator Agent')
+      .map(({ attempt, status, reason }) => [attempt, status, reason])).toEqual([
+      [1, 'FAILED', 'AGENT_EXCEPTION'], [2, 'FAILED', 'AGENT_EXCEPTION'], [3, 'FAILED', 'AGENT_EXCEPTION'],
+    ]);
     expect(JSON.stringify(trace)).not.toContain('private detail');
 
     const stale = { ...workflow, state: 'RUNNING' } as const;

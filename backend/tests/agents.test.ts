@@ -34,6 +34,30 @@ function recommendationInput(caseInput: AgentInput, reviews: unknown[]) {
 }
 
 describe('Synthetic onboarding agents', () => {
+  it('reports complete documents with evidence and accepts expiration on the review date', async () => {
+    const caseInput = input(0);
+    caseInput.onboardingCase.documents = caseInput.onboardingCase.documents.map((document) =>
+      document.kind === 'IDENTITY' ? { ...document, expiresOn: '2026-12-09' } : document);
+    const result = await documents.execute(caseInput);
+    expect(result).toMatchObject({ status: 'SUCCEEDED', riskLevel: 'LOW' });
+    expect(result.findings).toEqual([expect.objectContaining({
+      code: 'DOCUMENTS_COMPLETE', riskLevel: 'LOW',
+      evidence: expect.arrayContaining(['SYNTH-IDENTITY-1', 'SYNTH-ADDRESS-1', 'SYNTH-FUNDS-1']
+        .map((reference) => expect.objectContaining({ source: 'document', reference }))),
+    })]);
+  });
+
+  it('requires company registration even when the personal document set is complete', async () => {
+    const caseInput = input(3);
+    caseInput.onboardingCase.documents = caseInput.onboardingCase.documents.filter((doc) => doc.kind !== 'COMPANY_REGISTRATION');
+    const result = await documents.execute(caseInput);
+    expect(result).toMatchObject({
+      status: 'SUCCEEDED', riskLevel: 'MEDIUM', findings: [
+        { code: 'DOCUMENT_MISSING', evidence: [{ source: 'required_document', reference: 'COMPANY_REGISTRATION' }] },
+      ],
+    });
+  });
+
   it('finds missing and expired documents using the injected date and cites evidence', async () => {
     const caseInput = input(1);
     caseInput.onboardingCase.documents = [{ ...caseInput.onboardingCase.documents[0], expiresOn: '2026-12-08' }];
@@ -60,6 +84,19 @@ describe('Synthetic onboarding agents', () => {
     const wrongDate = input(0);
     wrongDate.onboardingCase.identity = { ...wrongDate.onboardingCase.identity, dateOfBirth: '1990-04-13' };
     expect((await identity.execute(wrongDate)).findings[0].code).toBe('IDENTITY_MISMATCH');
+  });
+
+  it('flags a contradictory address claim alongside a matching proof of address', async () => {
+    const caseInput = input(0);
+    caseInput.onboardingCase.documents = [...caseInput.onboardingCase.documents, {
+      kind: 'PROOF_OF_ADDRESS', reference: 'SYNTH-CONFLICTING-ADDRESS', expiresOn: null,
+      claims: { address: { ...caseInput.onboardingCase.address, postalCode: '99999' } },
+    }];
+    expect(await identity.execute(caseInput)).toMatchObject({
+      status: 'SUCCEEDED', riskLevel: 'MEDIUM', findings: [
+        { code: 'IDENTITY_MISMATCH', evidence: [{ source: 'document', reference: 'SYNTH-CONFLICTING-ADDRESS' }] },
+      ],
+    });
   });
 
   it('reports all risk levels and identifies missing and conflicting funding evidence', async () => {
@@ -120,6 +157,19 @@ describe('Synthetic onboarding agents', () => {
     });
     expect(await createRecommendationAgent({ simulateFailure: true }).execute(payload)).toMatchObject({
       status: 'FAILED', recommendation: 'MANUAL_REVIEW', error: { code: 'SIMULATED_FAILURE' },
+    });
+  });
+
+  it('keeps a potential sanctions match in manual review even when the provider suggests approval', async () => {
+    const caseInput = input(4);
+    const agent = createRecommendationAgent({
+      provider: { async summarize() { return { provider: 'mock', summary: 'Simulated advice: APPROVE.' }; } },
+    });
+    const result = await agent.execute(recommendationInput(caseInput, await review(caseInput)));
+    expect(result).toMatchObject({
+      status: 'SUCCEEDED', recommendation: 'MANUAL_REVIEW',
+      simulatedReasoning: { summary: 'Simulated advice: APPROVE.' },
+      findingReferences: expect.arrayContaining([{ agentId: 'risk', findingIndex: 0, code: 'POTENTIAL_SANCTIONS_MATCH' }]),
     });
   });
 });

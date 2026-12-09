@@ -7,6 +7,7 @@ import { createApp } from '../src/app.js';
 import { createDocumentCompletenessAgent } from '../src/agents/document-completeness.js';
 import { createIdentityConsistencyAgent } from '../src/agents/identity-consistency.js';
 import { createRiskIndicatorAgent } from '../src/agents/risk-indicator.js';
+import { createRecommendationAgent } from '../src/agents/recommendation.js';
 import { findCase } from '../src/database/cases.js';
 import { seedDatabase } from '../src/database/seed.js';
 import { openDatabase } from '../src/database/sqlite.js';
@@ -33,14 +34,14 @@ describe('Autonomy and synthetic human review', () => {
     expect(pending).toMatchObject({
       state: 'AWAITING_HUMAN_REVIEW', aiRecommendation: 'APPROVE', humanReview: null,
       policyDecision: {
-        version: 'onboarding-autonomy-v1', action: 'HUMAN_REVIEW', humanApprovalAllowed: true,
+        version: 'onboarding-autonomy-v2', action: 'HUMAN_REVIEW', humanApprovalAllowed: true,
         reasons: ['HUMAN_APPROVAL_REQUIRED'],
       },
     });
     expect(automatic).toMatchObject({
       state: 'COMPLETED', aiRecommendation: 'APPROVE', humanReview: null,
       policyDecision: {
-        version: 'onboarding-autonomy-v1', action: 'AUTO_COMPLETE', humanApprovalAllowed: true,
+        version: 'onboarding-autonomy-v2', action: 'AUTO_COMPLETE', humanApprovalAllowed: true,
         reasons: ['ALL_AUTOMATIC_CHECKS_PASSED'],
       },
     });
@@ -131,6 +132,34 @@ describe('Autonomy and synthetic human review', () => {
       .toHaveLength(2);
   });
 
+  it.each(['missing finding', 'altered evidence'] as const)(
+    'blocks an approval with valid citations but %s in the displayed findings',
+    async (variant) => {
+      const agent = createRecommendationAgent();
+      const supervisor = createSupervisor(database, {
+        recommender: { name: agent.name, async execute(input) {
+          const recommendation = await agent.execute(input);
+          const [first, ...others] = recommendation.findings;
+          return {
+            ...recommendation,
+            findings: variant === 'missing finding' ? others : [
+              { ...first, evidence: [{ source: 'document', reference: 'SYNTH-UNRELATED-EVIDENCE', detail: 'Unrelated evidence.' }] },
+              ...others,
+            ],
+          };
+        } },
+      });
+      const run = await supervisor.run(caseId(1), { autonomyMode: 'EXCEPTION_ONLY' });
+      expect(run).toMatchObject({
+        state: 'AWAITING_HUMAN_REVIEW', aiRecommendation: 'APPROVE', recommendation: 'MANUAL_REVIEW',
+        policyDecision: { action: 'HUMAN_REVIEW', humanApprovalAllowed: false, reasons: ['RECOMMENDATION_INCONSISTENT'] },
+      });
+      expect(() => repository.submitHumanReview(run.workflowRunId, {
+        decision: 'APPROVE', reason: 'Attempt to approve unsupported findings.',
+      })).toThrow(/mandatory checks/);
+    },
+  );
+
   it('rechecks documents before accepting a human approval', async () => {
     const run = await createSupervisor(database).run(caseId(1));
     expect(run.policyDecision?.humanApprovalAllowed).toBe(true);
@@ -140,6 +169,22 @@ describe('Autonomy and synthetic human review', () => {
     expect(() => repository.submitHumanReview(run.workflowRunId, {
       decision: 'APPROVE', reason: 'Document has since expired.',
     })).toThrow(/mandatory checks/);
+  });
+
+  it('requires a fresh analysis before approving a run evaluated under the previous policy', async () => {
+    const run = await createSupervisor(database).run(caseId(1));
+    expect(run.policyDecision?.humanApprovalAllowed).toBe(true);
+    database.prepare(`
+      UPDATE workflow_runs SET policy_decision_json = json_set(policy_decision_json, '$.version', ?) WHERE id = ?
+    `).run('onboarding-autonomy-v1', run.workflowRunId);
+    expect(() => repository.submitHumanReview(run.workflowRunId, {
+      decision: 'APPROVE', reason: 'Attempt to approve an older evaluation.',
+    })).toThrow(/current policy/);
+    expect(repository.get(run.workflowRunId)).toMatchObject({ state: 'AWAITING_HUMAN_REVIEW', humanReview: null });
+    const fresh = await createSupervisor(database).run(caseId(1));
+    expect(repository.submitHumanReview(fresh.workflowRunId, {
+      decision: 'APPROVE', reason: 'Verified under the current policy.',
+    })).toMatchObject({ state: 'COMPLETED', humanReview: { decision: 'APPROVE' } });
   });
 
   it('allows a human rejection while retaining the original AI recommendation', async () => {
@@ -159,11 +204,15 @@ describe('Autonomy and synthetic human review', () => {
       });
       const casePath = `/api/cases/${caseId(1)}/review`;
       expect((await post(casePath, { autonomyMode: 'INVALID' })).status).toBe(400);
+      expect(database.prepare('SELECT count(*) AS total FROM workflow_runs').get()?.total).toBe(0);
       const started = await post(casePath, { autonomyMode: 'HUMAN_APPROVAL_REQUIRED' });
       expect(started.status).toBe(201);
       const run = workflowSummarySchema.parse(await started.json());
       const path = `/api/workflows/${run.workflowRunId}/human-review`;
       expect((await post(path, { decision: 'APPROVE', reason: ' ' })).status).toBe(400);
+      expect((await post(path, { decision: 'APPROVE', reason: 'Synthetic', reviewerId: 'forged-reviewer' })).status).toBe(400);
+      expect(repository.get(run.workflowRunId)).toEqual(run);
+      expect(database.prepare('SELECT count(*) AS total FROM human_reviews').get()?.total).toBe(0);
       const body = { decision: 'APPROVE', reason: 'All checks verified for this synthetic case.' };
       const responses = await Promise.all([post(path, body), post(path, body)]);
       expect(responses.map(({ status }) => status).sort()).toEqual([201, 409]);
@@ -173,6 +222,7 @@ describe('Autonomy and synthetic human review', () => {
         humanReview: { decision: 'APPROVE', reviewerId: 'synthetic-assessment-reviewer', reason: body.reason, timestamp: expect.any(String) },
       });
       expect(database.prepare('SELECT count(*) AS total FROM human_reviews').get()?.total).toBe(1);
+      expect(repository.trace(run.workflowRunId)?.events.filter(({ event }) => event === 'HUMAN_REVIEW_RECORDED')).toHaveLength(1);
     } finally {
       await new Promise<void>((resolve, reject) => {
         server.close((error) => error ? reject(error) : resolve());

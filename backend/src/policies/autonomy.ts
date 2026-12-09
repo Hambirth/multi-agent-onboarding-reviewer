@@ -1,10 +1,11 @@
+import { isDeepStrictEqual } from 'node:util';
 import { policyDecisionSchema } from '@onboarding/shared';
 import type { AutonomyMode, OnboardingCase, PolicyDecision } from '@onboarding/shared';
 import { checkDocuments, checkIdentity, checkRisk } from './mandatory-checks.js';
 import { recommendationResultSchema, reviewerIds, reviewResultSchema } from './review-contracts.js';
 import type { RecommendationResult, ReviewerId, ReviewResult } from './review-contracts.js';
 
-export const policyVersion = 'onboarding-autonomy-v1';
+export const policyVersion = 'onboarding-autonomy-v2';
 
 type PolicyReason = PolicyDecision['reasons'][number];
 
@@ -40,6 +41,12 @@ export function hasCompleteRecommendation(result: RecommendationResult, reviews:
     expected.delete(key);
   }
   return expected.size === 0;
+}
+
+function matchesCleanFindings(result: RecommendationResult, reviews: ReviewResult[]): boolean {
+  const requiredFindings = reviews.flatMap(({ findings }) => findings);
+  return result.findings.length === requiredFindings.length &&
+    requiredFindings.every((required) => result.findings.some((finding) => isDeepStrictEqual(finding, required)));
 }
 
 export function evaluateAutonomyPolicy(input: {
@@ -80,8 +87,9 @@ export function evaluateAutonomyPolicy(input: {
     reasons.add('RECOMMENDATION_UNAVAILABLE');
   } else {
     const elevatedFinding = recommendation.data.findings.some((item) => item.riskLevel !== 'LOW');
+    const inconsistentCleanResult = reasons.size === 0 && !matchesCleanFindings(recommendation.data, reviews);
     if (!hasCompleteRecommendation(recommendation.data, reviews) ||
-      (elevatedFinding && (recommendation.data.recommendation === 'APPROVE' || reasons.size === 0))) {
+      inconsistentCleanResult || (elevatedFinding && recommendation.data.recommendation === 'APPROVE')) {
       reasons.add('RECOMMENDATION_INCONSISTENT');
     }
   }

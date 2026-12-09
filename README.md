@@ -42,3 +42,5 @@ Set `autonomyMode` to `HUMAN_APPROVAL_REQUIRED` (the default) or `EXCEPTION_ONLY
 `POST /api/workflows/:id/human-review` accepts a `decision` of `APPROVE`, `REJECT`, or `REQUEST_ADDITIONAL_INFORMATION` and a non-empty `reason`. Approval requires clear mandatory checks and rechecks the current case evidence. Each run accepts one human submission. A request for information moves the run to `ADDITIONAL_INFORMATION_REQUIRED`. The API records the synthetic assessment identity `synthetic-assessment-reviewer`. Production authentication is outside this assessment implementation.
 
 Workflow summaries expose the original `aiRecommendation`, the guarded `recommendation`, the versioned `policyDecision`, and any `humanReview`. Completion is a local synthetic review state.
+
+Rerun any pending review evaluated under an older policy before submitting human approval. Prior evaluations and decisions remain available in the audit history.

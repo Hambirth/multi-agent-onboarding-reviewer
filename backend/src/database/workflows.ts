@@ -4,7 +4,7 @@ import {
   agentResultSchema, executionTraceSchema, humanReviewRequestSchema, humanReviewSchema,
   policyDecisionSchema, workflowEventSchema, workflowSummarySchema,
 } from '@onboarding/shared';
-import { mandatoryCheckExceptions } from '../policies/autonomy.js';
+import { mandatoryCheckExceptions, policyVersion } from '../policies/autonomy.js';
 import { findCase } from './cases.js';
 import type {
   AgentResult, AutonomyMode, ExecutionTrace, HumanReviewRequest, PolicyDecision, Recommendation,
@@ -129,6 +129,9 @@ export class WorkflowRepository {
         throw new HumanReviewConflictError('Workflow is not awaiting human review.');
       }
       if (decision.decision === 'APPROVE') {
+        if (workflow.policyDecision?.version !== policyVersion) {
+          throw new HumanReviewConflictError('Rerun the review under the current policy before approving.');
+        }
         const onboardingCase = findCase(this.database, workflow.caseId);
         if (workflow.policyDecision?.humanApprovalAllowed !== true || !onboardingCase ||
           mandatoryCheckExceptions(onboardingCase, new Date().toISOString().slice(0, 10)).length > 0) {
