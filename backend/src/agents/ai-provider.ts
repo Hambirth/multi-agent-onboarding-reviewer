@@ -1,10 +1,8 @@
-import { z } from 'zod';
+import type { z } from 'zod';
 import type { Recommendation } from '@onboarding/shared';
 
-export const reasoningSchema = z.strictObject({
-  provider: z.string().min(1),
-  summary: z.string().min(1),
-});
+import type { reasoningSchema } from '../policies/review-contracts.js';
+export { reasoningSchema } from '../policies/review-contracts.js';
 
 export interface AiProvider {
   summarize(input: {

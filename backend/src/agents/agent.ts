@@ -1,8 +1,6 @@
 import { performance } from 'node:perf_hooks';
-import { z } from 'zod';
-import { agentResultSchema, recommendationSchema, riskLevelSchema } from '@onboarding/shared';
-import type { AgentFinding, AgentResult } from '@onboarding/shared';
-import { reasoningSchema } from './ai-provider.js';
+import type { z } from 'zod';
+import type { AgentResult } from '@onboarding/shared';
 
 export interface Agent<Input, Output extends AgentResult> {
   readonly id: string;
@@ -16,45 +14,8 @@ export interface AgentOptions {
   simulateFailure?: boolean;
 }
 
-export const reviewerIds = ['documents', 'identity', 'risk'] as const;
-export type ReviewerId = (typeof reviewerIds)[number];
-
-export const reviewResultSchema = agentResultSchema.safeExtend({
-  agentId: z.enum(reviewerIds),
-  caseId: z.uuid().nullable(),
-  workflowRunId: z.uuid().nullable(),
-  riskLevel: riskLevelSchema.nullable(),
-}).superRefine((result, context) => {
-  if (result.status === 'SUCCEEDED' && (
-    !result.caseId || !result.workflowRunId || !result.riskLevel || result.findings.length === 0 ||
-    result.findings.some(({ evidence }) => evidence.length === 0)
-  )) {
-    context.addIssue({ code: 'custom', message: 'Successful review results require provenance, risk, findings, and evidence.' });
-  }
-});
-
-export const recommendationResultSchema = agentResultSchema.safeExtend({
-  agentId: z.literal('recommendation'),
-  recommendation: recommendationSchema,
-  findingReferences: z.array(z.strictObject({
-    agentId: z.enum(reviewerIds),
-    findingIndex: z.number().int().nonnegative(),
-    code: z.string().min(1),
-  })),
-  simulatedReasoning: reasoningSchema.nullable(),
-});
-
-export type ReviewResult = z.infer<typeof reviewResultSchema>;
-export type RecommendationResult = z.infer<typeof recommendationResultSchema>;
-
-export function finding(
-  code: string,
-  summary: string,
-  riskLevel: AgentFinding['riskLevel'],
-  ...evidence: AgentFinding['evidence']
-): AgentFinding {
-  return { code, summary, riskLevel, evidence };
-}
+export { finding, reviewerIds, recommendationResultSchema, reviewResultSchema } from '../policies/review-contracts.js';
+export type { RecommendationResult, ReviewerId, ReviewResult } from '../policies/review-contracts.js';
 
 type Outcome = Pick<AgentResult, 'findings'>;
 type Metadata<Input, Output extends AgentResult> = Omit<Agent<Input, Output>, 'execute'>;

@@ -21,7 +21,3 @@ export function defineReviewer(
     options,
   );
 }
-
-export function normalize(value: string): string {
-  return value.normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ');
-}

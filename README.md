@@ -37,4 +37,8 @@ Send JSON matching `onboardingCaseInputSchema` in `shared/src/onboarding.ts` whe
 
 The request body is optional. A synthetic test can send `{"simulation":{"agentId":"risk","mode":"MALFORMED_OUTPUT","attempts":2}}` to fail the first two attempts and let the third execute normally. Supported modes are `FAILURE`, `TRANSIENT_FAILURE`, `MALFORMED_OUTPUT`, and `TIMEOUT`. The supervisor allows at most three attempts per agent. The default timeout is one second per attempt, with retry delays of 25 and 50 milliseconds.
 
-Successful analysis ends in `AWAITING_HUMAN_REVIEW`, including runs with an `APPROVE` recommendation. A required check that cannot finish produces `FAILED` with `MANUAL_REVIEW`. Recommendation values are analysis outputs.
+Set `autonomyMode` to `HUMAN_APPROVAL_REQUIRED` (the default) or `EXCEPTION_ONLY`. The default always routes the run to `AWAITING_HUMAN_REVIEW`. Exception-only mode completes only a synthetic run with all mandatory checks clear and a validated `APPROVE` recommendation. Agent failure is recorded in the trace and escalated to a human with `MANUAL_REVIEW`.
+
+`POST /api/workflows/:id/human-review` accepts a `decision` of `APPROVE`, `REJECT`, or `REQUEST_ADDITIONAL_INFORMATION` and a non-empty `reason`. Approval requires clear mandatory checks and rechecks the current case evidence. Each run accepts one human submission. A request for information moves the run to `ADDITIONAL_INFORMATION_REQUIRED`. The API records the synthetic assessment identity `synthetic-assessment-reviewer`. Production authentication is outside this assessment implementation.
+
+Workflow summaries expose the original `aiRecommendation`, the guarded `recommendation`, the versioned `policyDecision`, and any `humanReview`. Completion is a local synthetic review state.

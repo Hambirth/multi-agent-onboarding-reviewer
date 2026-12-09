@@ -22,14 +22,19 @@ it('migrates the old workflow state constraint while preserving linked records',
     const table = database.prepare("SELECT sql FROM sqlite_schema WHERE name = 'workflow_runs'").get();
     if (typeof table?.sql !== 'string') throw new Error('Workflow table is missing.');
     const legacyTable = table.sql.replace('CREATE TABLE workflow_runs', 'CREATE TABLE legacy_runs')
-      .replace(", 'ANALYSIS_COMPLETE'", '');
+      .replace(", 'ADDITIONAL_INFORMATION_REQUIRED'", '')
+      .replace(/^\s+ai_recommendation[^\n]*\n/m, '')
+      .replace(/^\s+policy_decision_json[^\n]*\n/m, '');
     database.exec(`
       PRAGMA foreign_keys = OFF;
       ${legacyTable};
-      INSERT INTO legacy_runs SELECT * FROM workflow_runs;
+      INSERT INTO legacy_runs
+        SELECT id, case_id, state, autonomy_mode, recommendation, created_at, started_at, finished_at FROM workflow_runs;
       DROP TABLE workflow_runs;
       ALTER TABLE legacy_runs RENAME TO workflow_runs;
       CREATE UNIQUE INDEX workflow_runs_id_case_id_idx ON workflow_runs(id, case_id);
+      DROP INDEX one_submitted_human_review_per_run;
+      ALTER TABLE human_reviews DROP COLUMN decision;
       PRAGMA foreign_keys = ON;
     `);
 

@@ -13,6 +13,7 @@ import { createRecommendationAgent } from '../agents/recommendation.js';
 import type { RecommendationInput } from '../agents/recommendation.js';
 import { findCase } from '../database/cases.js';
 import { WorkflowRepository } from '../database/workflows.js';
+import { evaluateAutonomyPolicy, hasCompleteRecommendation } from '../policies/autonomy.js';
 import { executeWithRetry, simulationSchema } from './attempts.js';
 import type { WorkflowAgent } from './attempts.js';
 
@@ -29,32 +30,6 @@ interface SupervisorOptions {
 }
 
 export class CaseNotFoundError extends Error {}
-
-const cleanFinding: Record<ReviewerId, string> = {
-  documents: 'DOCUMENTS_COMPLETE',
-  identity: 'IDENTITY_CONSISTENT',
-  risk: 'RISK_CHECKS_CLEAR',
-};
-
-function hasCleanReview(result: ReviewResult): boolean {
-  const item = result.findings[0];
-  return result.status === 'SUCCEEDED' && result.riskLevel === 'LOW' && result.findings.length === 1 &&
-    item?.code === cleanFinding[result.agentId] && item.riskLevel === 'LOW' && item.evidence.length > 0;
-}
-
-function hasCompleteRecommendation(result: RecommendationResult, reviews: ReviewResult[]): boolean {
-  if (result.status !== 'SUCCEEDED') return true;
-  const expected = new Map<string, string>(reviews.flatMap((review) => review.findings.map((item, index) =>
-    [`${review.agentId}:${index}`, item.code] as const)));
-  if (result.findings.length === 0 || result.findings.some((item) => item.evidence.length === 0)) return false;
-
-  for (const { agentId, findingIndex, code } of result.findingReferences) {
-    const key = `${agentId}:${findingIndex}`;
-    if (expected.get(key) !== code) return false;
-    expected.delete(key);
-  }
-  return expected.size === 0;
-}
 
 export function createSupervisor(database: DatabaseSync, options: SupervisorOptions = {}) {
   const repository = new WorkflowRepository(database);
@@ -77,7 +52,15 @@ export function createSupervisor(database: DatabaseSync, options: SupervisorOpti
       if (!onboardingCase) throw new CaseNotFoundError('Onboarding case not found.');
 
       let workflow = repository.create(caseId, autonomyMode);
-      const failure = (reason: string) => repository.transition(workflow, 'FAILED', { recommendation: 'MANUAL_REVIEW', reason });
+      let reviews: ReviewResult[] = [];
+      const evaluatePolicy = (recommendation?: RecommendationResult) => evaluateAutonomyPolicy({
+        autonomyMode, workflowRunId: workflow.workflowRunId, onboardingCase, reviews,
+        recommendation, today: new Date().toISOString().slice(0, 10),
+      });
+      const failure = (reason: string) => {
+        workflow = repository.transition(workflow, 'FAILED', { recommendation: 'MANUAL_REVIEW', reason });
+        return repository.applyPolicy(workflow, evaluatePolicy(), null);
+      };
       try {
         const input = agentInputSchema.parse({ workflowRunId: workflow.workflowRunId, onboardingCase, autonomyMode });
         workflow = repository.transition(workflow, 'RUNNING');
@@ -94,7 +77,7 @@ export function createSupervisor(database: DatabaseSync, options: SupervisorOpti
           return outcome;
         }));
 
-        const reviews = outcomes.flatMap((outcome) =>
+        reviews = outcomes.flatMap((outcome) =>
           outcome.status === 'fulfilled' && 'result' in outcome.value ? [outcome.value.result] : []);
         if (reviews.length !== reviewerIds.length) return failure('REQUIRED_REVIEW_UNAVAILABLE');
 
@@ -103,16 +86,15 @@ export function createSupervisor(database: DatabaseSync, options: SupervisorOpti
         }, {
           ...settings, simulation: simulation?.agentId === 'recommendation' ? simulation : undefined,
           schema: recommendationResultSchema,
-          valid: (result) => result.agentName === recommender.name && hasCompleteRecommendation(result, reviews),
+          valid: (result) => result.agentName === recommender.name &&
+            (result.status !== 'SUCCEEDED' || hasCompleteRecommendation(result, reviews)),
         });
         repository.saveResult(workflow, 'result' in recommendation ? recommendation.result : recommendation.failure, recommendation.attempt);
         if ('failure' in recommendation) return failure('RECOMMENDATION_UNAVAILABLE');
 
         const proposed = recommendation.result.recommendation;
-        const materialException = !reviews.every(hasCleanReview) ||
-          (proposed === 'APPROVE' && recommendation.result.findings.some((item) => item.riskLevel !== 'LOW'));
-        const consolidated = materialException ? 'MANUAL_REVIEW' : proposed;
-        if (consolidated !== proposed) {
+        const policy = evaluatePolicy(recommendation.result);
+        if (proposed === 'APPROVE' && !policy.humanApprovalAllowed) {
           repository.record(workflow, {
             event: 'RECOMMENDATION_GUARDED', status: 'SUCCEEDED', agentName: recommender.name,
             attempt: recommendation.attempt, reason: 'MATERIAL_EXCEPTION',
@@ -120,7 +102,7 @@ export function createSupervisor(database: DatabaseSync, options: SupervisorOpti
         }
 
         workflow = repository.transition(workflow, 'ANALYSIS_COMPLETE');
-        return repository.transition(workflow, 'AWAITING_HUMAN_REVIEW', { recommendation: consolidated });
+        return repository.applyPolicy(workflow, policy, proposed);
       } catch (error) {
         const saved = repository.get(workflow.workflowRunId);
         if (saved && (saved.state === 'PENDING' || saved.state === 'RUNNING' || saved.state === 'ANALYSIS_COMPLETE')) {

@@ -1,6 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import express, { Router } from 'express';
-import { WorkflowRepository } from '../database/workflows.js';
+import { z } from 'zod';
+import { humanReviewRequestSchema } from '@onboarding/shared';
+import { HumanReviewConflictError, WorkflowNotFoundError, WorkflowRepository } from '../database/workflows.js';
 import { CaseNotFoundError, createSupervisor, startReviewSchema } from '../orchestrator/supervisor.js';
 
 export function workflowRoutes(database: DatabaseSync): Router {
@@ -10,17 +12,36 @@ export function workflowRoutes(database: DatabaseSync): Router {
 
   router.post('/cases/:id/review', express.json(), async (request, response) => {
     const parsed = startReviewSchema.safeParse(request.body === undefined ? {} : request.body);
-    if (!parsed.success) {
+    const caseId = z.uuid().safeParse(request.params.id);
+    if (!parsed.success || !caseId.success) {
       response.status(400).json({ error: 'Invalid review request' });
       return;
     }
 
     try {
-      const workflow = await supervisor.run(request.params.id, parsed.data);
+      const workflow = await supervisor.run(caseId.data, parsed.data);
       response.location(`/api/workflows/${workflow.workflowRunId}`).status(201).json(workflow);
     } catch (error) {
       if (!(error instanceof CaseNotFoundError)) throw error;
       response.status(404).json({ error: error.message });
+    }
+  });
+
+  router.post('/workflows/:id/human-review', express.json(), (request, response) => {
+    const parsed = humanReviewRequestSchema.safeParse(request.body);
+    const workflowId = z.uuid().safeParse(request.params.id);
+    if (!parsed.success || !workflowId.success) {
+      response.status(400).json({ error: 'Invalid human review request' });
+      return;
+    }
+
+    try {
+      const workflow = repository.submitHumanReview(workflowId.data, parsed.data);
+      response.status(201).json(workflow);
+    } catch (error) {
+      if (error instanceof WorkflowNotFoundError) response.status(404).json({ error: error.message });
+      else if (error instanceof HumanReviewConflictError) response.status(409).json({ error: error.message });
+      else throw error;
     }
   });
 

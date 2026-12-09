@@ -57,7 +57,7 @@ export const recommendationSchema = z.enum(['APPROVE', 'REJECT', 'MANUAL_REVIEW'
 export const autonomyModeSchema = z.enum(['HUMAN_APPROVAL_REQUIRED', 'EXCEPTION_ONLY']);
 export const agentStatusSchema = z.enum(['SUCCEEDED', 'FAILED', 'SKIPPED']);
 export const workflowStateSchema = z.enum([
-  'PENDING', 'RUNNING', 'ANALYSIS_COMPLETE', 'AWAITING_HUMAN_REVIEW', 'COMPLETED', 'FAILED',
+  'PENDING', 'RUNNING', 'ANALYSIS_COMPLETE', 'AWAITING_HUMAN_REVIEW', 'ADDITIONAL_INFORMATION_REQUIRED', 'COMPLETED', 'FAILED',
 ]);
 
 const evidenceSchema = z.strictObject({ source: text, reference: text, detail: text });
@@ -92,6 +92,29 @@ export const agentResultSchema = z.strictObject({
   }
 });
 
+export const humanReviewRequestSchema = z.strictObject({
+  decision: z.enum(['APPROVE', 'REJECT', 'REQUEST_ADDITIONAL_INFORMATION']),
+  reason: text.max(1000),
+});
+
+export const humanReviewSchema = humanReviewRequestSchema.extend({
+  reviewId: text,
+  reviewerId: text,
+  timestamp,
+});
+
+export const policyDecisionSchema = z.strictObject({
+  version: text,
+  autonomyMode: autonomyModeSchema,
+  action: z.enum(['AUTO_COMPLETE', 'HUMAN_REVIEW']),
+  humanApprovalAllowed: z.boolean(),
+  reasons: z.array(z.enum([
+    'HUMAN_APPROVAL_REQUIRED', 'ALL_AUTOMATIC_CHECKS_PASSED', 'REQUIRED_REVIEW_UNAVAILABLE',
+    'DOCUMENT_CHECK_EXCEPTION', 'IDENTITY_CHECK_EXCEPTION', 'RISK_CHECK_EXCEPTION',
+    'RECOMMENDATION_UNAVAILABLE', 'RECOMMENDATION_NOT_APPROVE', 'RECOMMENDATION_INCONSISTENT',
+  ])).min(1),
+});
+
 export const workflowSummarySchema = z.strictObject({
   workflowRunId: z.uuid(),
   caseId,
@@ -101,12 +124,15 @@ export const workflowSummarySchema = z.strictObject({
   startedAt: timestamp.nullable(),
   finishedAt: timestamp.nullable(),
   recommendation: recommendationSchema.nullable(),
+  aiRecommendation: recommendationSchema.nullable(),
+  policyDecision: policyDecisionSchema.nullable(),
+  humanReview: humanReviewSchema.nullable(),
 });
 
 export const workflowEventSchema = z.strictObject({
   workflowRunId: z.uuid(),
   agentName: text.nullable(),
-  event: z.enum(['STATE_CHANGED', 'ATTEMPT_STARTED', 'ATTEMPT_FINISHED', 'RETRY_SCHEDULED', 'RESULT_SAVED', 'RECOMMENDATION_GUARDED']),
+  event: z.enum(['STATE_CHANGED', 'ATTEMPT_STARTED', 'ATTEMPT_FINISHED', 'RETRY_SCHEDULED', 'RESULT_SAVED', 'RECOMMENDATION_GUARDED', 'POLICY_EVALUATED', 'HUMAN_REVIEW_RECORDED']),
   attempt: z.number().int().min(1).max(3).nullable(),
   status: z.union([workflowStateSchema, agentStatusSchema, z.literal('RETRYING')]),
   timestamp,
@@ -114,6 +140,9 @@ export const workflowEventSchema = z.strictObject({
   resultId: z.uuid().nullable(),
   findingIndexes: z.array(z.number().int().nonnegative()),
   reason: text.nullable(),
+  autonomyMode: autonomyModeSchema.optional(),
+  policyDecision: policyDecisionSchema.optional(),
+  humanReview: humanReviewSchema.pick({ reviewId: true, reviewerId: true, decision: true }).optional(),
 });
 
 export const executionTraceSchema = workflowSummarySchema.extend({
@@ -134,3 +163,6 @@ export type AutonomyMode = z.infer<typeof autonomyModeSchema>;
 export type ExecutionTrace = z.infer<typeof executionTraceSchema>;
 export type WorkflowSummary = z.infer<typeof workflowSummarySchema>;
 export type WorkflowEvent = z.infer<typeof workflowEventSchema>;
+export type PolicyDecision = z.infer<typeof policyDecisionSchema>;
+export type HumanReviewRequest = z.infer<typeof humanReviewRequestSchema>;
+export type HumanReview = z.infer<typeof humanReviewSchema>;

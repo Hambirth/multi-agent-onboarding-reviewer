@@ -50,9 +50,11 @@ describe('Workflow supervisor', () => {
     const workflow = await createSupervisor(database, settings).run(id(1), {
       simulation: { agentId: 'risk', mode: 'FAILURE' },
     });
-    expect(workflow).toMatchObject({ state: 'FAILED', recommendation: 'MANUAL_REVIEW' });
+    expect(workflow).toMatchObject({ state: 'AWAITING_HUMAN_REVIEW', recommendation: 'MANUAL_REVIEW' });
     const trace = executionTraceSchema.parse(repository.trace(workflow.workflowRunId));
     expect(trace.results).toHaveLength(3);
+    expect(trace.events.filter(({ event }) => event === 'STATE_CHANGED').map(({ status }) => status))
+      .toEqual(['PENDING', 'RUNNING', 'FAILED', 'AWAITING_HUMAN_REVIEW']);
     expect(trace.results.filter(({ status }) => status === 'SUCCEEDED')).toHaveLength(2);
     expect(trace.results.find(({ status }) => status === 'FAILED')?.error?.code).toBe('SIMULATED_FAILURE');
     expect(trace.events.filter(({ event }) => event === 'RETRY_SCHEDULED')).toHaveLength(0);
@@ -80,7 +82,7 @@ describe('Workflow supervisor', () => {
     const workflow = await createSupervisor(database, settings).run(id(1), {
       simulation: { agentId: 'documents', mode },
     });
-    expect(workflow).toMatchObject({ state: 'FAILED', recommendation: 'MANUAL_REVIEW' });
+    expect(workflow).toMatchObject({ state: 'AWAITING_HUMAN_REVIEW', recommendation: 'MANUAL_REVIEW' });
     const trace = executionTraceSchema.parse(repository.trace(workflow.workflowRunId));
     const attempts = trace.events.filter(({ event, agentName }) => event === 'ATTEMPT_FINISHED' && agentName === 'Document Completeness Agent');
     expect(attempts.map((event) => [event.attempt, event.reason])).toEqual([[1, reason], [2, reason], [3, reason]]);
@@ -94,7 +96,7 @@ describe('Workflow supervisor', () => {
       reviewers: { risk: { name: 'Risk Indicator Agent', async execute() { throw new Error('private detail'); } } },
     });
     const workflow = await supervisor.run(id(1));
-    expect(workflow.state).toBe('FAILED');
+    expect(workflow.state).toBe('AWAITING_HUMAN_REVIEW');
     const trace = executionTraceSchema.parse(repository.trace(workflow.workflowRunId));
     expect(trace.results.find(({ status }) => status === 'FAILED')?.error?.code).toBe('AGENT_EXCEPTION');
     expect(JSON.stringify(trace)).not.toContain('private detail');
@@ -127,7 +129,7 @@ describe('Workflow supervisor', () => {
       } },
     });
     const workflow = await supervisor.run(id(1));
-    expect(workflow).toMatchObject({ state: 'FAILED', recommendation: 'MANUAL_REVIEW' });
+    expect(workflow).toMatchObject({ state: 'AWAITING_HUMAN_REVIEW', recommendation: 'MANUAL_REVIEW' });
     const trace = executionTraceSchema.parse(repository.trace(workflow.workflowRunId));
     expect(trace.results).toHaveLength(4);
     expect(trace.results.at(-1)?.error?.code).toBe('INVALID_OUTPUT');
@@ -145,7 +147,7 @@ describe('Workflow supervisor', () => {
       const created = await request(id(1), { simulation: { agentId: 'risk', mode: 'FAILURE' } });
       expect(created.status).toBe(201);
       const run = workflowSummarySchema.parse(await created.json());
-      expect(run).toMatchObject({ state: 'FAILED', recommendation: 'MANUAL_REVIEW' });
+      expect(run).toMatchObject({ state: 'AWAITING_HUMAN_REVIEW', recommendation: 'MANUAL_REVIEW' });
       const location = created.headers.get('location');
       expect(location).toBe(`/api/workflows/${run.workflowRunId}`);
 
